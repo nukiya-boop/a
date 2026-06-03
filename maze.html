@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>迷路ゲーム</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: #0d1117;
+      font-family: 'Segoe UI', sans-serif;
+      color: #e6edf3;
+      gap: 16px;
+    }
+
+    h1 { font-size: 1.8rem; letter-spacing: 3px; color: #58a6ff; }
+
+    #hud {
+      display: flex;
+      gap: 2rem;
+      font-size: 0.95rem;
+      color: #8b949e;
+    }
+
+    #hud span { color: #58a6ff; font-weight: bold; }
+
+    #canvas-wrap {
+      border: 2px solid #30363d;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 0 40px rgba(88,166,255,0.15);
+    }
+
+    canvas { display: block; }
+
+    #controls {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 44px);
+      grid-template-rows: repeat(3, 44px);
+      gap: 4px;
+    }
+
+    .dpad button {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      color: #58a6ff;
+      font-size: 1.2rem;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    .dpad button:hover, .dpad button:active { background: #1f6feb; color: #fff; }
+    .dpad .center { visibility: hidden; }
+
+    #btns { display: flex; gap: 10px; }
+
+    #btns button {
+      padding: 0.5rem 1.4rem;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      background: #161b22;
+      color: #58a6ff;
+      font-size: 0.9rem;
+      font-weight: bold;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    #btns button:hover { background: #1f6feb; color: #fff; }
+
+    #message {
+      font-size: 1.1rem;
+      min-height: 1.4rem;
+      color: #3fb950;
+      font-weight: bold;
+      letter-spacing: 1px;
+    }
+
+    #difficulty {
+      display: flex;
+      gap: 8px;
+    }
+
+    #difficulty button {
+      padding: 0.3rem 1rem;
+      border: 1px solid #30363d;
+      border-radius: 20px;
+      background: #161b22;
+      color: #8b949e;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    #difficulty button.active {
+      background: #1f6feb;
+      color: #fff;
+      border-color: #58a6ff;
+    }
+  </style>
+</head>
+<body>
+  <h1>迷路ゲーム</h1>
+
+  <div id="difficulty">
+    <button class="active" data-size="15">かんたん</button>
+    <button data-size="25">ふつう</button>
+    <button data-size="35">むずかしい</button>
+  </div>
+
+  <div id="hud">
+    <div>手数: <span id="steps">0</span></div>
+    <div>時間: <span id="timer">0:00</span></div>
+  </div>
+
+  <div id="canvas-wrap">
+    <canvas id="c"></canvas>
+  </div>
+
+  <div id="controls">
+    <div class="dpad">
+      <button class="center"></button>
+      <button data-dir="up">↑</button>
+      <button class="center"></button>
+      <button data-dir="left">←</button>
+      <button class="center"></button>
+      <button data-dir="right">→</button>
+      <button class="center"></button>
+      <button data-dir="down">↓</button>
+      <button class="center"></button>
+    </div>
+    <div id="btns">
+      <button id="newBtn">新しい迷路</button>
+      <button id="hintBtn">ヒント</button>
+    </div>
+  </div>
+
+  <div id="message"></div>
+
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+
+    const CELL = 22;
+    let COLS = 15, ROWS = 15;
+    let grid, player, steps, seconds, timerInterval, running, solved;
+    let hintPath = null, showHint = false;
+
+    // Colors
+    const C = {
+      bg: '#0d1117',
+      wall: '#30363d',
+      path: '#161b22',
+      player: '#58a6ff',
+      goal: '#3fb950',
+      start: '#f0883e',
+      hint: 'rgba(255,200,0,0.25)',
+      trail: 'rgba(88,166,255,0.12)',
+    };
+
+    function initGrid() {
+      grid = Array.from({length: ROWS}, () =>
+        Array.from({length: COLS}, () => ({
+          visited: false,
+          walls: { top: true, right: true, bottom: true, left: true },
+          visited2: false,
+        }))
+      );
+    }
+
+    function idx(r, c) { return r >= 0 && r < ROWS && c >= 0 && c < COLS; }
+
+    function neighbors(r, c) {
+      return [[-2,0,'top','bottom'],[2,0,'bottom','top'],[0,-2,'left','right'],[0,2,'right','left']]
+        .map(([dr, dc, w1, w2]) => [r+dr, c+dc, w1, w2])
+        .filter(([nr, nc]) => idx(nr, nc) && !grid[nr][nc].visited);
+    }
+
+    function generateMaze() {
+      initGrid();
+      const stack = [[0, 0]];
+      grid[0][0].visited = true;
+      while (stack.length) {
+        const [r, c] = stack[stack.length - 1];
+        const nb = neighbors(r, c);
+        if (nb.length === 0) { stack.pop(); continue; }
+        const [nr, nc, w1, w2] = nb[Math.floor(Math.random() * nb.length)];
+        grid[r][c].walls[w1] = false;
+        grid[nr][nc].walls[w2] = false;
+        const mr = (r + nr) / 2, mc = (c + nc) / 2;
+        const mw1 = w1 === 'top' || w1 === 'bottom' ? w1 : w1;
+        grid[mr][mc].walls[w1] = false;
+        grid[mr][mc].walls[w2] = false;
+        grid[nr][nc].visited = true;
+        stack.push([nr, nc]);
+      }
+    }
+
+    function bfs(sr, sc, er, ec) {
+      const q = [[sr, sc, []]];
+      const seen = new Set();
+      seen.add(`${sr},${sc}`);
+      const dirs = [[-1,0,'top','bottom'],[1,0,'bottom','top'],[0,-1,'left','right'],[0,1,'right','left']];
+      while (q.length) {
+        const [r, c, path] = q.shift();
+        if (r === er && c === ec) return [...path, [r,c]];
+        for (const [dr, dc, w] of dirs) {
+          const nr = r+dr, nc = c+dc;
+          if (idx(nr,nc) && !seen.has(`${nr},${nc}`) && !grid[r][c].walls[w]) {
+            seen.add(`${nr},${nc}`);
+            q.push([nr, nc, [...path, [r,c]]]);
+          }
+        }
+      }
+      return [];
+    }
+
+    function draw() {
+      canvas.width = COLS * CELL + 1;
+      canvas.height = ROWS * CELL + 1;
+
+      ctx.fillStyle = C.bg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const x = c * CELL, y = r * CELL;
+          ctx.fillStyle = C.path;
+          ctx.fillRect(x+1, y+1, CELL-1, CELL-1);
+        }
+      }
+
+      // hint
+      if (showHint && hintPath) {
+        for (const [r,c] of hintPath) {
+          ctx.fillStyle = C.hint;
+          ctx.fillRect(c*CELL+1, r*CELL+1, CELL-1, CELL-1);
+        }
+      }
+
+      // walls
+      ctx.strokeStyle = C.wall;
+      ctx.lineWidth = 1.5;
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const x = c * CELL, y = r * CELL;
+          const w = grid[r][c].walls;
+          ctx.beginPath();
+          if (w.top)    { ctx.moveTo(x, y); ctx.lineTo(x+CELL, y); }
+          if (w.right)  { ctx.moveTo(x+CELL, y); ctx.lineTo(x+CELL, y+CELL); }
+          if (w.bottom) { ctx.moveTo(x, y+CELL); ctx.lineTo(x+CELL, y+CELL); }
+          if (w.left)   { ctx.moveTo(x, y); ctx.lineTo(x, y+CELL); }
+          ctx.stroke();
+        }
+      }
+
+      // goal
+      const gr = ROWS-1, gc = COLS-1;
+      ctx.fillStyle = C.goal;
+      ctx.beginPath();
+      ctx.roundRect(gc*CELL+4, gr*CELL+4, CELL-7, CELL-7, 3);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = `bold ${CELL*0.55}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('G', gc*CELL+CELL/2, gr*CELL+CELL/2);
+
+      // player
+      const pr = player.r, pc = player.c;
+      ctx.fillStyle = C.player;
+      ctx.beginPath();
+      ctx.arc(pc*CELL+CELL/2, pr*CELL+CELL/2, CELL/2-3, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    function move(dir) {
+      if (solved) return;
+      const dirMap = { up:[-1,0,'top'], down:[1,0,'bottom'], left:[0,-1,'left'], right:[0,1,'right'] };
+      const [dr, dc, wall] = dirMap[dir];
+      const nr = player.r + dr, nc = player.c + dc;
+      if (!idx(nr, nc) || grid[player.r][player.c].walls[wall]) return;
+      player.r = nr; player.c = nc;
+      steps++;
+      document.getElementById('steps').textContent = steps;
+      if (!running) startTimer();
+      showHint = false;
+      draw();
+      if (player.r === ROWS-1 && player.c === COLS-1) win();
+    }
+
+    function win() {
+      solved = true;
+      stopTimer();
+      document.getElementById('message').textContent =
+        `クリア！ ${steps}手 · ${document.getElementById('timer').textContent}`;
+    }
+
+    function startTimer() {
+      running = true;
+      timerInterval = setInterval(() => {
+        seconds++;
+        const m = Math.floor(seconds/60), s = seconds%60;
+        document.getElementById('timer').textContent = `${m}:${s.toString().padStart(2,'0')}`;
+      }, 1000);
+    }
+
+    function stopTimer() { clearInterval(timerInterval); running = false; }
+
+    function newGame() {
+      stopTimer();
+      generateMaze();
+      player = { r: 0, c: 0 };
+      steps = 0; seconds = 0; solved = false; showHint = false; hintPath = null;
+      document.getElementById('steps').textContent = '0';
+      document.getElementById('timer').textContent = '0:00';
+      document.getElementById('message').textContent = '';
+      hintPath = bfs(0, 0, ROWS-1, COLS-1);
+      draw();
+    }
+
+    // difficulty
+    document.getElementById('difficulty').addEventListener('click', e => {
+      if (!e.target.dataset.size) return;
+      document.querySelectorAll('#difficulty button').forEach(b => b.classList.remove('active'));
+      e.target.classList.add('active');
+      const s = parseInt(e.target.dataset.size);
+      COLS = s; ROWS = s;
+      newGame();
+    });
+
+    document.getElementById('newBtn').addEventListener('click', newGame);
+
+    document.getElementById('hintBtn').addEventListener('click', () => {
+      if (!hintPath) hintPath = bfs(player.r, player.c, ROWS-1, COLS-1);
+      else hintPath = bfs(player.r, player.c, ROWS-1, COLS-1);
+      showHint = !showHint;
+      draw();
+    });
+
+    // keyboard
+    const keyMap = { ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right',
+                     w:'up', s:'down', a:'left', d:'right' };
+    document.addEventListener('keydown', e => {
+      if (keyMap[e.key]) { e.preventDefault(); move(keyMap[e.key]); }
+    });
+
+    // dpad
+    document.querySelectorAll('.dpad button[data-dir]').forEach(btn => {
+      btn.addEventListener('click', () => move(btn.dataset.dir));
+    });
+
+    newGame();
+  </script>
+</body>
+</html>
